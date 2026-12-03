@@ -136,18 +136,18 @@ class TestOpenEditionBooksCollector(unittest.TestCase):
             details["authors"], [{"name": "Carlos Mallorquin", "misc": ""}]
         )
         self.assertEqual(
-            details["license"], "https://creativecommons.org/licenses/by/4.0/"
+            details["license_url"], "https://creativecommons.org/licenses/by/4.0/"
         )
         self.assertEqual(details["publisher"], "Ariadna Ediciones")
         # Check that all expected keys are present
-        for key in ["doi", "isbn", "authors", "license", "publisher"]:
+        for key in ["doi", "isbn", "authors", "license_url", "publisher"]:
             self.assertIn(key, details)
         # Check that no unexpected keys are present
         allowed_keys = {
             "doi",
             "isbn",
             "authors",
-            "license",
+            "license_url",
             "publisher",
             "tags",
             "type",
