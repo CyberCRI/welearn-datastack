@@ -227,7 +227,7 @@ class WorldBankOpenKnowledgeRepository(IPluginRESTCollector):
                 "content_from_pdf": False,
                 "content_from_txt": False,
                 "content_from_description": True,
-                "licence": licence,
+                "license_url": licence,
             }
         )
         doc.details = details

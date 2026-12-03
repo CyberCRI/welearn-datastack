@@ -100,7 +100,7 @@ class OpenEditionBooksCollector(IPluginScrapeCollector):
                     attribute_value="dcterms:RFC1766",
                 )[0].content
                 current_license = self._get_current_license(book_dmd)
-                details["license"] = current_license
+                details["license_url"] = current_license
 
                 desc = self._get_description(book_dmd, desc_lang)
                 content = desc
