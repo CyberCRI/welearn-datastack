@@ -245,71 +245,6 @@ class TestExtractNCollectDocs(TestCase):
         self.assertEqual(process_states[1].title, Step.DOCUMENT_IS_IRRETRIEVABLE.value)
 
     @patch(
-        "welearn_datastack.nodes_workflow.DocumentHubCollector.document_collector.collector_selector"
-    )
-    def test_extract_data_duplicate_trace_with_existing_error(
-        self, collector_selector_mock
-    ):
-        collector_selector_mock.select_collector.return_value = mock.MagicMock(
-            spec=IPluginRESTCollector
-        )
-
-        second_doc_id = uuid.uuid4()
-        second_doc = WeLearnDocument(
-            id=second_doc_id,
-            url="https://example.org/wiki/Duplicate_trace_with_error",
-            lang="en",
-            full_content=random_string(300),
-            description=random_string(100),
-            corpus_id=self.corpus_test.id,
-            trace=888,
-        )
-        self.test_session.add(second_doc)
-        self.test_session.commit()
-        second_doc_db = cast(
-            WeLearnDocument,
-            self.test_session.query(WeLearnDocument).filter_by(id=second_doc_id).one(),
-        )
-
-        self.doc_valid.trace = 888
-        collector_selector_mock.select_collector.return_value.run.return_value = [
-            WrapperRetrieveDocument(
-                document=self.doc_valid,
-                error_info="Timeout during extraction",
-                http_error_code=504,
-            ),
-            WrapperRetrieveDocument(document=second_doc_db),
-        ]
-
-        extracted_docs, error_docs, process_states = (
-            document_collector.extract_data_from_urls(
-                welearn_documents=[self.doc_valid, second_doc_db]
-            )
-        )
-
-        self.assertEqual(len(extracted_docs), 0)
-        self.assertEqual(len(error_docs), 2)
-        self.assertTrue(
-            any(
-                e.document_id == self.doc_valid.id
-                and e.error_info == "Timeout during extraction"
-                and e.http_error_code == 504
-                for e in error_docs
-            )
-        )
-        self.assertTrue(
-            any(
-                e.document_id == second_doc_db.id
-                and e.error_info == "This document got the same trace than another one"
-                for e in error_docs
-            )
-        )
-        self.assertEqual(len(process_states), 2)
-        self.assertTrue(
-            all(s.title == Step.DOCUMENT_IS_IRRETRIEVABLE.value for s in process_states)
-        )
-
-    @patch(
         "welearn_datastack.nodes_workflow.DocumentHubCollector.document_collector.create_db_session"
     )
     @patch(
@@ -525,9 +460,9 @@ class TestExtractNCollectDocs(TestCase):
 
         filter_on_trace(wrappers)
 
-        # None traces are treated as duplicates (None == None in set)
-        self.assertIsNone(wrappers[0].error_info)  # First None, first occurrence
-        self.assertIsNotNone(wrappers[1].error_info)  # Second None, duplicate
+        # None traces are skipped: they never count as duplicates
+        self.assertIsNone(wrappers[0].error_info)
+        self.assertIsNone(wrappers[1].error_info)
         self.assertIsNone(wrappers[2].error_info)  # Unique trace 123
 
     def test_filter_on_trace_mixed_none_and_values(self) -> None:
@@ -543,9 +478,9 @@ class TestExtractNCollectDocs(TestCase):
         filter_on_trace(wrappers)
 
         self.assertIsNone(wrappers[0].error_info)  # trace 100, first
-        self.assertIsNone(wrappers[1].error_info)  # trace None, first
+        self.assertIsNone(wrappers[1].error_info)  # trace None, skipped
         self.assertIsNotNone(wrappers[2].error_info)  # trace 100, duplicate
-        self.assertIsNotNone(wrappers[3].error_info)  # trace None, duplicate
+        self.assertIsNone(wrappers[3].error_info)  # trace None, skipped
         self.assertIsNone(wrappers[4].error_info)  # trace 200, first
 
     def test_filter_on_trace_large_trace_values(self) -> None:
@@ -608,11 +543,45 @@ class TestExtractNCollectDocs(TestCase):
 
         # Wrapper1 had error_info before, should still be there
         self.assertEqual(wrapper1.error_info, "Existing error")
-        # Wrapper2 is duplicate, gets marked
-        self.assertEqual(
-            wrapper2.error_info,
-            "This document got the same trace than another one",
+        # Wrapper1 is already in error (won't be inserted), so its trace
+        # does not count: wrapper2 is kept
+        self.assertIsNone(wrapper2.error_info)
+
+    def test_filter_on_trace_failed_documents_keep_their_errors(self) -> None:
+        """Failed documents keep their own error and never cause a duplicate"""
+        # Failed download: no content, so no trace
+        http_code_only_doc = self._create_document()
+        http_code_only_doc.full_content = None
+        error_info_only_doc = self._create_document()
+        error_info_only_doc.full_content = None
+        # Failed re-collection: still carries its old trace from the database
+        stale_trace_doc = self._create_document(trace=42)
+
+        http_code_only = WrapperRetrieveDocument(
+            document=http_code_only_doc, http_error_code=404
         )
+        error_info_only = WrapperRetrieveDocument(
+            document=error_info_only_doc, error_info="Unexpected API response"
+        )
+        stale_trace = WrapperRetrieveDocument(
+            document=stale_trace_doc, http_error_code=500, error_info="Timeout"
+        )
+        valid_same_trace = WrapperRetrieveDocument(
+            document=self._create_document(trace=42)
+        )
+
+        filter_on_trace(
+            [http_code_only, error_info_only, stale_trace, valid_same_trace]
+        )
+
+        self.assertEqual(http_code_only.http_error_code, 404)
+        self.assertIsNone(http_code_only.error_info)
+        self.assertIsNone(error_info_only.http_error_code)
+        self.assertEqual(error_info_only.error_info, "Unexpected API response")
+        self.assertEqual(stale_trace.http_error_code, 500)
+        self.assertEqual(stale_trace.error_info, "Timeout")
+        # The failed doc's trace does not count: the valid doc is kept
+        self.assertIsNone(valid_same_trace.error_info)
 
     def test_filter_on_trace_does_not_add_duplicate_error_on_first_occurrence(
         self,

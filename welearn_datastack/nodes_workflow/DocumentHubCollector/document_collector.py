@@ -135,6 +135,8 @@ def filter_on_trace(welearn_documents: list[WrapperRetrieveDocument]):
     """
     unique_trace = set()
     for wl in welearn_documents:
+        if wl.is_error or wl.document.trace is None:
+            continue
         set_len_before = len(unique_trace)
         unique_trace.add(wl.document.trace)
         set_len_after = len(unique_trace)
