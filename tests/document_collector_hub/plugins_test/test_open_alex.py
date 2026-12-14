@@ -233,16 +233,8 @@ class TestOpenAlexCollector(unittest.TestCase):
 
     # Test run returns WrapperRetrieveDocument with correct document and error_info for missing url
     @patch("welearn_datastack.plugins.rest_requesters.open_alex.get_new_https_session")
-    @patch("welearn_datastack.plugins.rest_requesters.open_alex.OpenAlexModel")
-    def test_run_returns_error_for_missing_url(self, mock_model, mock_session):
-        # Simulate OpenAlexModel returns no results
-        mock_model.model_validate_json.return_value = OpenAlexModel(
-            meta=Meta(
-                count=0, db_response_time_ms=0, page=0, per_page=0, groups_count={}
-            ),
-            results=[],
-            group_by=[],
-        )
+    def test_run_returns_error_for_missing_url(self, mock_session):
+        # Simulate OpenAlex returns no results
         mock_http = MagicMock()
         mock_http.get.return_value.json.return_value = {"results": []}
         mock_http.get.return_value.raise_for_status = lambda: None
@@ -254,26 +246,16 @@ class TestOpenAlexCollector(unittest.TestCase):
 
     # Test run returns WrapperRetrieveDocument with document on success
     @patch("welearn_datastack.plugins.rest_requesters.open_alex.get_new_https_session")
-    @patch("welearn_datastack.plugins.rest_requesters.open_alex.OpenAlexModel")
     @patch.object(OpenAlexCollector, "_update_welearn_document")
-    def test_run_returns_document_on_success(
-        self, mock_update, mock_model, mock_session
-    ):
+    def test_run_returns_document_on_success(self, mock_update, mock_session):
         openalex_result = build_openalex_result()
-        mock_model.model_validate_json.return_value = OpenAlexModel(
-            meta=Meta(
-                count=0, db_response_time_ms=0, page=0, per_page=0, groups_count={}
-            ),
-            results=[openalex_result],
-            group_by=[],
-        )
         mock_http = MagicMock()
         mock_http.get.return_value.json.return_value = json.loads(
             OpenAlexModel(
                 meta=Meta(
                     count=0, db_response_time_ms=0, page=0, per_page=0, groups_count={}
                 ),
-                results=[openalex_result],
+                results=[json.loads(openalex_result.model_dump_json())],
                 group_by=[],
             ).model_dump_json()
         )
@@ -339,3 +321,200 @@ class TestOpenAlexCollector(unittest.TestCase):
         )
         self.assertEqual(result[0], description)
         self.assertFalse(result[1])
+
+
+def build_raw_result(url: str) -> dict:
+    """A valid OpenAlex work as the API returns it (plain JSON dict)."""
+    return json.loads(build_openalex_result(url=url).model_dump_json())
+
+
+class TestOpenAlexCollectorSubBatchIsolation(unittest.TestCase):
+    """
+    One problematic work in an OpenAlex response must only affect its own document,
+    never the other documents of the same sub batch.
+    """
+
+    def setUp(self):
+        os.environ["TEAM_EMAIL"] = "team@openalex.org"
+        self.collector = OpenAlexCollector()
+
+        session_patcher = patch(
+            "welearn_datastack.plugins.rest_requesters.open_alex.get_new_https_session"
+        )
+        self.mock_session = session_patcher.start()
+        self.addCleanup(session_patcher.stop)
+
+        update_patcher = patch.object(
+            OpenAlexCollector,
+            "_update_welearn_document",
+            side_effect=lambda wrapper: wrapper.document,
+        )
+        self.mock_update = update_patcher.start()
+        self.addCleanup(update_patcher.stop)
+
+    @staticmethod
+    def _docs(*work_ids: str) -> list[WeLearnDocument]:
+        return [
+            WeLearnDocument(url=f"https://openalex.org/{w}", title=w, details={})
+            for w in work_ids
+        ]
+
+    def _api_returns(self, raw_results: list[dict]):
+        mock_http = MagicMock()
+        mock_http.get.return_value.json.return_value = {
+            "meta": {"count": len(raw_results)},
+            "results": raw_results,
+        }
+        mock_http.get.return_value.raise_for_status = lambda: None
+        self.mock_session.return_value = mock_http
+
+    def _by_url(self, result: list[WrapperRetrieveDocument]) -> dict:
+        urls = [w.document.url for w in result]
+        self.assertEqual(
+            len(urls), len(set(urls)), "a document got more than one result"
+        )
+        return {w.document.url: w for w in result}
+
+    def test_unrequested_work_does_not_fail_the_sub_batch(self):
+        # Reproduces the merged-work incident: W2 was requested, OpenAlex answered with W999
+        docs = self._docs("W1", "W2", "W3")
+        self._api_returns(
+            [
+                build_raw_result("https://openalex.org/W999"),
+                build_raw_result("https://openalex.org/W1"),
+                build_raw_result("https://openalex.org/W3"),
+            ]
+        )
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 3)
+        self.assertIsNone(result["https://openalex.org/W1"].error_info)
+        self.assertIsNone(result["https://openalex.org/W3"].error_info)
+        self.assertIn("not returned", result["https://openalex.org/W2"].error_info)
+        self.assertNotIn("W999", result["https://openalex.org/W2"].error_info)
+
+    def test_malformed_work_only_fails_its_own_document(self):
+        docs = self._docs("W1", "W2")
+        malformed = build_raw_result("https://openalex.org/W2")
+        malformed["authorships"] = "not a list"
+        self._api_returns([build_raw_result("https://openalex.org/W1"), malformed])
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 2)
+        self.assertIsNone(result["https://openalex.org/W1"].error_info)
+        self.assertIn("authorships", result["https://openalex.org/W2"].error_info)
+        self.assertNotIn(
+            "Error while trying to get contents from OpenAlex API",
+            result["https://openalex.org/W2"].error_info,
+        )
+
+    def test_processing_error_only_fails_its_own_document(self):
+        docs = self._docs("W1", "W2")
+        self._api_returns(
+            [
+                build_raw_result("https://openalex.org/W1"),
+                build_raw_result("https://openalex.org/W2"),
+            ]
+        )
+
+        def update(wrapper):
+            if wrapper.document.url.endswith("W1"):
+                raise ValueError("boom")
+            return wrapper.document
+
+        self.mock_update.side_effect = update
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(result["https://openalex.org/W1"].error_info, "boom")
+        self.assertIsNone(result["https://openalex.org/W2"].error_info)
+
+    def test_work_returned_twice_gives_one_result(self):
+        docs = self._docs("W1")
+        self._api_returns(
+            [
+                build_raw_result("https://openalex.org/W1"),
+                build_raw_result("https://openalex.org/W1"),
+            ]
+        )
+
+        result = self.collector.run(docs)
+
+        self.assertEqual(len(result), 1)
+        self.assertIsNone(result[0].error_info)
+        self.assertEqual(self.mock_update.call_count, 1)
+
+    def test_work_without_ids_is_ignored(self):
+        docs = self._docs("W1")
+        no_ids = build_raw_result("https://openalex.org/W1")
+        no_ids.pop("ids")
+        self._api_returns([no_ids])
+
+        result = self.collector.run(docs)
+
+        self.assertEqual(len(result), 1)
+        self.assertIn("not returned", result[0].error_info)
+
+    def test_work_with_malformed_ids_is_ignored(self):
+        # Malformed ids must not escape the loop (and abort the whole run)
+        docs = self._docs("W1", "W2", "W3")
+        ids_is_a_string = build_raw_result("https://openalex.org/W2")
+        ids_is_a_string["ids"] = "https://openalex.org/W2"
+        openalex_is_a_list = build_raw_result("https://openalex.org/W3")
+        openalex_is_a_list["ids"]["openalex"] = ["https://openalex.org/W3"]
+        self._api_returns(
+            [
+                ids_is_a_string,
+                openalex_is_a_list,
+                build_raw_result("https://openalex.org/W1"),
+            ]
+        )
+
+        with self.assertLogs(
+            "welearn_datastack.plugins.rest_requesters.open_alex", "WARNING"
+        ) as logs:
+            result = self._by_url(self.collector.run(docs))
+
+        invalid_id_logs = [
+            line for line in logs.output if "Work without a valid OpenAlex id" in line
+        ]
+        self.assertEqual(len(invalid_id_logs), 2)
+        self.assertEqual(len(result), 3)
+        self.assertIsNone(result["https://openalex.org/W1"].error_info)
+        self.assertIn("not returned", result["https://openalex.org/W2"].error_info)
+        self.assertIn("not returned", result["https://openalex.org/W3"].error_info)
+
+    def test_malformed_envelope_fails_the_whole_sub_batch(self):
+        # Nothing in the page can be trusted: every document of the sub batch gets the batch error
+        docs = self._docs("W1", "W2")
+        mock_http = MagicMock()
+        mock_http.get.return_value.json.return_value = {"results": "not a list"}
+        mock_http.get.return_value.raise_for_status = lambda: None
+        self.mock_session.return_value = mock_http
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 2)
+        for wrapper in result.values():
+            self.assertIn(
+                "Error while trying to get contents from OpenAlex API",
+                wrapper.error_info,
+            )
+        self.mock_update.assert_not_called()
+
+    def test_full_sub_batch_with_one_unrequested_work(self):
+        # 50 requested works, one of them answered under another id: 49 succeed, 1 not returned
+        work_ids = [f"W{i}" for i in range(1, 51)]
+        docs = self._docs(*work_ids)
+        raw = [build_raw_result(f"https://openalex.org/{w}") for w in work_ids[1:]]
+        raw.insert(0, build_raw_result("https://openalex.org/W999"))
+        self._api_returns(raw)
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 50)
+        errors = {url: w.error_info for url, w in result.items() if w.error_info}
+        self.assertEqual(list(errors), ["https://openalex.org/W1"])
+        self.assertIn("not returned", errors["https://openalex.org/W1"])

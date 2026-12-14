@@ -163,6 +163,10 @@ class OpenAlexResult(BaseModel):
 
 
 class OpenAlexModel(BaseModel):
+    """
+    OpenAlex list response, results are kept raw to be validated one by one
+    """
+
     meta: Optional[Meta] = None
-    results: Optional[List[OpenAlexResult]] = None
+    results: Optional[List[dict[str, Any]]] = None
     group_by: Optional[List[Any]] = None
