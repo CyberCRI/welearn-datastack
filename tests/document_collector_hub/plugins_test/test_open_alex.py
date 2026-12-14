@@ -328,10 +328,9 @@ def build_raw_result(url: str) -> dict:
     return json.loads(build_openalex_result(url=url).model_dump_json())
 
 
-class TestOpenAlexCollectorSubBatchIsolation(unittest.TestCase):
+class OpenAlexRunTestCase(unittest.TestCase):
     """
-    One problematic work in an OpenAlex response must only affect its own document,
-    never the other documents of the same sub batch.
+    Base for the run() tests: mocked OpenAlex API and document update
     """
 
     def setUp(self):
@@ -359,10 +358,13 @@ class TestOpenAlexCollectorSubBatchIsolation(unittest.TestCase):
             for w in work_ids
         ]
 
-    def _api_returns(self, raw_results: list[dict]):
+    def _api_returns(self, raw_results: list[dict], merged_ids=None):
+        meta = {"count": len(raw_results)}
+        if merged_ids is not None:
+            meta["merged_ids"] = merged_ids
         mock_http = MagicMock()
         mock_http.get.return_value.json.return_value = {
-            "meta": {"count": len(raw_results)},
+            "meta": meta,
             "results": raw_results,
         }
         mock_http.get.return_value.raise_for_status = lambda: None
@@ -375,8 +377,15 @@ class TestOpenAlexCollectorSubBatchIsolation(unittest.TestCase):
         )
         return {w.document.url: w for w in result}
 
+
+class TestOpenAlexCollectorSubBatchIsolation(OpenAlexRunTestCase):
+    """
+    One problematic work in an OpenAlex response must only affect its own document,
+    never the other documents of the same sub batch.
+    """
+
     def test_unrequested_work_does_not_fail_the_sub_batch(self):
-        # Reproduces the merged-work incident: W2 was requested, OpenAlex answered with W999
+        # W2 is requested, OpenAlex answers with W999 instead
         docs = self._docs("W1", "W2", "W3")
         self._api_returns(
             [
@@ -458,7 +467,7 @@ class TestOpenAlexCollectorSubBatchIsolation(unittest.TestCase):
         self.assertIn("not returned", result[0].error_info)
 
     def test_work_with_malformed_ids_is_ignored(self):
-        # Malformed ids must not escape the loop (and abort the whole run)
+        # Works with malformed ids are skipped, the other works are collected
         docs = self._docs("W1", "W2", "W3")
         ids_is_a_string = build_raw_result("https://openalex.org/W2")
         ids_is_a_string["ids"] = "https://openalex.org/W2"
@@ -518,3 +527,121 @@ class TestOpenAlexCollectorSubBatchIsolation(unittest.TestCase):
         errors = {url: w.error_info for url, w in result.items() if w.error_info}
         self.assertEqual(list(errors), ["https://openalex.org/W1"])
         self.assertIn("not returned", errors["https://openalex.org/W1"])
+
+
+def merged(old_work_id: str, new_work_id: str) -> dict:
+    return {
+        "id": f"https://openalex.org/{old_work_id}",
+        "merge_into_id": f"https://openalex.org/{new_work_id}",
+    }
+
+
+class TestOpenAlexCollectorMergedIds(OpenAlexRunTestCase):
+    """
+    A requested work merged by OpenAlex into another one is answered under the new id
+    """
+
+    def test_merged_work_is_collected_under_its_original_url(self):
+        docs = self._docs("W1", "W2")
+        self._api_returns(
+            [
+                build_raw_result("https://openalex.org/W999"),
+                build_raw_result("https://openalex.org/W2"),
+            ],
+            merged_ids=[merged("W1", "W999")],
+        )
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 2)
+        self.assertIsNone(result["https://openalex.org/W1"].error_info)
+        self.assertIsNone(result["https://openalex.org/W2"].error_info)
+        # The document keeps its URL but is built from the work it is merged into
+        updated = {
+            call.args[0].document.url: call.args[0].raw_data.ids.openalex
+            for call in self.mock_update.call_args_list
+        }
+        self.assertEqual(
+            updated["https://openalex.org/W1"], "https://openalex.org/W999"
+        )
+
+    def test_two_works_merged_into_the_same_one(self):
+        docs = self._docs("W1", "W2")
+        self._api_returns(
+            [build_raw_result("https://openalex.org/W999")],
+            merged_ids=[merged("W1", "W999"), merged("W2", "W999")],
+        )
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 2)
+        self.assertTrue(all(w.error_info is None for w in result.values()))
+        # Each document gets its own copy of the work
+        raw_data = [call.args[0].raw_data for call in self.mock_update.call_args_list]
+        self.assertIsNot(raw_data[0], raw_data[1])
+
+    def test_old_and_new_ids_both_requested(self):
+        docs = self._docs("W1", "W999")
+        self._api_returns(
+            [build_raw_result("https://openalex.org/W999")],
+            merged_ids=[merged("W1", "W999")],
+        )
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 2)
+        self.assertTrue(all(w.error_info is None for w in result.values()))
+
+    def test_merged_id_not_requested_is_ignored(self):
+        docs = self._docs("W1")
+        self._api_returns(
+            [build_raw_result("https://openalex.org/W1")],
+            merged_ids=[merged("W5", "W1")],
+        )
+
+        result = self.collector.run(docs)
+
+        self.assertEqual(len(result), 1)
+        self.assertIsNone(result[0].error_info)
+        self.assertEqual(self.mock_update.call_count, 1)
+
+    def test_merged_work_error_only_fails_its_own_document(self):
+        docs = self._docs("W1", "W2")
+        malformed = build_raw_result("https://openalex.org/W999")
+        malformed["authorships"] = "not a list"
+        self._api_returns(
+            [malformed, build_raw_result("https://openalex.org/W2")],
+            merged_ids=[merged("W1", "W999")],
+        )
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertIn("authorships", result["https://openalex.org/W1"].error_info)
+        self.assertIsNone(result["https://openalex.org/W2"].error_info)
+
+    def test_invalid_merged_ids_are_dropped(self):
+        docs = self._docs("W1", "W2")
+        self._api_returns(
+            [
+                build_raw_result("https://openalex.org/W999"),
+                build_raw_result("https://openalex.org/W2"),
+            ],
+            merged_ids=[{"id": "https://openalex.org/W7"}, merged("W1", "W999"), 42],
+        )
+
+        result = self._by_url(self.collector.run(docs))
+
+        self.assertEqual(len(result), 2)
+        self.assertTrue(all(w.error_info is None for w in result.values()))
+
+    def test_merged_ids_not_a_list_is_ignored(self):
+        docs = self._docs("W1")
+        self._api_returns(
+            [build_raw_result("https://openalex.org/W1")],
+            merged_ids="not a list",
+        )
+
+        result = self.collector.run(docs)
+
+        self.assertEqual(len(result), 1)
+        self.assertIsNone(result[0].error_info)

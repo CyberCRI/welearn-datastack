@@ -400,7 +400,7 @@ class OpenAlexCollector(IPluginRESTCollector):
             urls_docs = {d.url: d for d in sub_batch}
 
             try:
-                raw_results = self._fetch_raw_results(
+                oa_resp = self._fetch_sub_batch(
                     http_client=http_client,
                     urls=urls_docs.keys(),
                     page_length=page_length,
@@ -419,19 +419,19 @@ class OpenAlexCollector(IPluginRESTCollector):
                     )
                 continue
 
-            ret.extend(self._process_sub_batch_results(urls_docs, raw_results))
+            ret.extend(self._process_sub_batch_results(urls_docs, oa_resp))
 
         return ret
 
-    def _fetch_raw_results(
+    def _fetch_sub_batch(
         self, http_client, urls: Iterable[str], page_length: int
-    ) -> list[dict[str, Any]]:
+    ) -> OpenAlexModel:
         """
-        Get the raw works of a sub batch from the OpenAlex API
+        Get the response of a sub batch from the OpenAlex API
         :param http_client: HTTP session to use
         :param urls: OpenAlex URLs of the sub batch
         :param page_length: Number of works per page
-        :return: raw works returned by OpenAlex, validated one by one later
+        :return: OpenAlex response, its works are validated one by one later
         """
         local_params = self._generate_api_query_params(
             urls=self._extract_openalex_id_from_urls(urls),
@@ -439,51 +439,77 @@ class OpenAlexCollector(IPluginRESTCollector):
         )
         ret_from_openalex = http_client.get(url=OPEN_ALEX_BASE_URL, params=local_params)
         ret_from_openalex.raise_for_status()
-        oa_resp = OpenAlexModel.model_validate(ret_from_openalex.json())
-        return oa_resp.results or []
+        return OpenAlexModel.model_validate(ret_from_openalex.json())
+
+    @staticmethod
+    def _get_merged_urls(
+        oa_resp: OpenAlexModel, urls_docs: dict[str, WeLearnDocument]
+    ) -> dict[str, list[str]]:
+        """
+        Get the requested URLs merged by OpenAlex into another work
+        :param oa_resp: OpenAlex response
+        :param urls_docs: Requested documents by URL
+        :return: requested URLs by the URL of the work they are merged into
+        """
+        merged_urls: dict[str, list[str]] = {}
+        if oa_resp.meta is None or not oa_resp.meta.merged_ids:
+            return merged_urls
+        for merged_id in oa_resp.meta.merged_ids:
+            if merged_id.id in urls_docs:
+                merged_urls.setdefault(merged_id.merge_into_id, []).append(merged_id.id)
+        return merged_urls
 
     def _process_sub_batch_results(
         self,
         urls_docs: dict[str, WeLearnDocument],
-        raw_results: list[dict[str, Any]],
+        oa_resp: OpenAlexModel,
     ) -> list[WrapperRetrieveDocument]:
         """
         Build one WrapperRetrieveDocument per requested document
         :param urls_docs: Requested documents by URL
-        :param raw_results: Raw works returned by OpenAlex
+        :param oa_resp: OpenAlex response
         :return: list of WrapperRetrieveDocument
         """
         ret: list[WrapperRetrieveDocument] = []
         handled_urls: set[str] = set()
+        merged_urls = self._get_merged_urls(oa_resp, urls_docs)
 
-        for raw_result in raw_results:
+        for raw_result in oa_resp.results or []:
             ids = raw_result.get("ids")
             returned_url = ids.get("openalex") if isinstance(ids, dict) else None
             if not isinstance(returned_url, str):
                 logger.warning(f"Work without a valid OpenAlex id: {ids}, skip it")
                 continue
-            if returned_url not in urls_docs:
+
+            requested_urls = [returned_url] if returned_url in urls_docs else []
+            requested_urls.extend(merged_urls.get(returned_url, []))
+            if not requested_urls:
                 logger.warning(f"{returned_url} was not requested, skip it")
                 continue
-            if returned_url in handled_urls:
-                logger.warning(f"{returned_url} is returned twice, skip it")
-                continue
-            handled_urls.add(returned_url)
 
-            document = urls_docs[returned_url]
-            try:
-                result = OpenAlexResult.model_validate(raw_result)
-                doc = self._update_welearn_document(
-                    WrapperRawData(document=document, raw_data=result)
-                )
-                ret.append(WrapperRetrieveDocument(document=doc))
-            except Exception as e:
-                logger.exception(
-                    f"Error while trying to get contents this url : {returned_url}"
-                )
-                ret.append(
-                    WrapperRetrieveDocument(document=document, error_info=str(e))
-                )
+            for requested_url in requested_urls:
+                if requested_url in handled_urls:
+                    logger.warning(f"{requested_url} is returned twice, skip it")
+                    continue
+                handled_urls.add(requested_url)
+                if requested_url != returned_url:
+                    logger.info(f"{requested_url} is merged into {returned_url}")
+
+                document = urls_docs[requested_url]
+                try:
+                    # Validated per document: each one gets its own copy of the work
+                    result = OpenAlexResult.model_validate(raw_result)
+                    doc = self._update_welearn_document(
+                        WrapperRawData(document=document, raw_data=result)
+                    )
+                    ret.append(WrapperRetrieveDocument(document=doc))
+                except Exception as e:
+                    logger.exception(
+                        f"Error while trying to get contents this url : {requested_url}"
+                    )
+                    ret.append(
+                        WrapperRetrieveDocument(document=document, error_info=str(e))
+                    )
 
         not_returned_urls = [url for url in urls_docs if url not in handled_urls]
         logger.info(f"There is {len(not_returned_urls)} not returned urls")
