@@ -459,6 +459,28 @@ class OpenAlexCollector(IPluginRESTCollector):
                 merged_urls.setdefault(merged_id.merge_into_id, []).append(merged_id.id)
         return merged_urls
 
+    def _collect_document(
+        self, document: WeLearnDocument, raw_result: dict[str, Any]
+    ) -> WrapperRetrieveDocument:
+        """
+        Validate the work and update the document with it
+        :param document: Requested document
+        :param raw_result: Raw work from OpenAlex
+        :return: WrapperRetrieveDocument, with error_info if it failed
+        """
+        try:
+            # Validated per document: each one gets its own copy of the work
+            result = OpenAlexResult.model_validate(raw_result)
+            doc = self._update_welearn_document(
+                WrapperRawData(document=document, raw_data=result)
+            )
+            return WrapperRetrieveDocument(document=doc)
+        except Exception as e:
+            logger.exception(
+                f"Error while trying to get contents this url : {document.url}"
+            )
+            return WrapperRetrieveDocument(document=document, error_info=str(e))
+
     def _process_sub_batch_results(
         self,
         urls_docs: dict[str, WeLearnDocument],
@@ -498,21 +520,7 @@ class OpenAlexCollector(IPluginRESTCollector):
                 if requested_url != returned_url:
                     logger.info(f"{requested_url} is merged into {returned_url}")
 
-                document = urls_docs[requested_url]
-                try:
-                    # Validated per document: each one gets its own copy of the work
-                    result = OpenAlexResult.model_validate(raw_result)
-                    doc = self._update_welearn_document(
-                        WrapperRawData(document=document, raw_data=result)
-                    )
-                    ret.append(WrapperRetrieveDocument(document=doc))
-                except Exception as e:
-                    logger.exception(
-                        f"Error while trying to get contents this url : {requested_url}"
-                    )
-                    ret.append(
-                        WrapperRetrieveDocument(document=document, error_info=str(e))
-                    )
+                ret.append(self._collect_document(urls_docs[requested_url], raw_result))
 
         not_returned_urls = [url for url in urls_docs if url not in handled_urls]
         logger.info(f"There is {len(not_returned_urls)} not returned urls")
