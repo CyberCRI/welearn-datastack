@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, List, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, field_validator
+
+logger = logging.getLogger(__name__)
+
+
+class MergedId(BaseModel):
+    id: str
+    merge_into_id: str
 
 
 class Meta(BaseModel):
@@ -11,6 +19,29 @@ class Meta(BaseModel):
     page: Optional[int] = None
     per_page: Optional[int] = None
     groups_count: Optional[Any] = None
+    merged_ids: Optional[List[MergedId]] = None
+
+    @field_validator("merged_ids", mode="before")
+    @classmethod
+    def drop_invalid_merged_ids(cls, value: Any) -> list[MergedId] | None:
+        """
+        Keep only the valid merged ids, invalid entries are skipped
+        :param value: Raw merged_ids from OpenAlex
+        :return: list of valid MergedId
+        """
+        if value is None:
+            return None
+        if not isinstance(value, list):
+            logger.warning(f"merged_ids is not a list: {value}, skip it")
+            return None
+
+        merged_ids = []
+        for item in value:
+            try:
+                merged_ids.append(MergedId.model_validate(item))
+            except ValidationError:
+                logger.warning(f"Invalid merged id: {item}, skip it")
+        return merged_ids
 
 
 class Ids(BaseModel):
@@ -164,5 +195,5 @@ class OpenAlexResult(BaseModel):
 
 class OpenAlexModel(BaseModel):
     meta: Optional[Meta] = None
-    results: Optional[List[OpenAlexResult]] = None
+    results: Optional[List[dict[str, Any]]] = None
     group_by: Optional[List[Any]] = None

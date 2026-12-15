@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 from dataclasses import asdict
@@ -399,52 +398,13 @@ class OpenAlexCollector(IPluginRESTCollector):
 
         for sub_batch in sub_batches:
             urls_docs = {d.url: d for d in sub_batch}
+
             try:
-                local_params = self._generate_api_query_params(
-                    urls=self._extract_openalex_id_from_urls(urls_docs.keys()),
-                    page_ln=page_length,
+                oa_resp = self._fetch_sub_batch(
+                    http_client=http_client,
+                    urls=urls_docs.keys(),
+                    page_length=page_length,
                 )
-                ret_from_openalex = http_client.get(
-                    url=OPEN_ALEX_BASE_URL, params=local_params
-                )
-                ret_from_openalex.raise_for_status()
-
-                # Compare returned list of urls from OpenAlex and the requested ones
-                oa_resp = OpenAlexModel.model_validate_json(
-                    json.dumps(ret_from_openalex.json())
-                )
-                oa_results: list[OpenAlexResult] = oa_resp.results
-                urls_from_open_alex = [result.ids.openalex for result in oa_results]
-                not_returned_urls = [
-                    url for url in urls_docs.keys() if url not in urls_from_open_alex
-                ]
-                logger.info(f"There is {len(not_returned_urls)} not returned urls")
-                for not_returned_url in not_returned_urls:
-                    ret.append(
-                        WrapperRetrieveDocument(
-                            document=urls_docs[not_returned_url],
-                            error_info=f"{not_returned_url} is not returned from openalex API",
-                        )
-                    )
-
-                for result in oa_results:
-                    wrapper = WrapperRawData(
-                        document=urls_docs[result.ids.openalex], raw_data=result
-                    )
-                    try:
-                        doc = self._update_welearn_document(wrapper)
-                        ret.append(WrapperRetrieveDocument(document=doc))
-                    except Exception as e:
-                        logger.exception(
-                            f"Error while trying to get contents this url : {result.ids.openalex}",
-                            e,
-                        )
-                        ret.append(
-                            WrapperRetrieveDocument(
-                                document=urls_docs[result.ids.openalex],
-                                error_info=str(e),
-                            )
-                        )
             except Exception as e:
                 logger.exception(
                     f"Error while trying to get contents from a sub batch urls: {e}",
@@ -458,5 +418,118 @@ class OpenAlexCollector(IPluginRESTCollector):
                         )
                     )
                 continue
+
+            ret.extend(self._process_sub_batch_results(urls_docs, oa_resp))
+
+        return ret
+
+    def _fetch_sub_batch(
+        self, http_client, urls: Iterable[str], page_length: int
+    ) -> OpenAlexModel:
+        """
+        Get the response of a sub batch from the OpenAlex API
+        :param http_client: HTTP session to use
+        :param urls: OpenAlex URLs of the sub batch
+        :param page_length: Number of works per page
+        :return: OpenAlex response, its works are validated one by one later
+        """
+        local_params = self._generate_api_query_params(
+            urls=self._extract_openalex_id_from_urls(urls),
+            page_ln=page_length,
+        )
+        ret_from_openalex = http_client.get(url=OPEN_ALEX_BASE_URL, params=local_params)
+        ret_from_openalex.raise_for_status()
+        return OpenAlexModel.model_validate(ret_from_openalex.json())
+
+    @staticmethod
+    def _get_merged_urls(
+        oa_resp: OpenAlexModel, urls_docs: dict[str, WeLearnDocument]
+    ) -> dict[str, list[str]]:
+        """
+        Get the requested URLs merged by OpenAlex into another work
+        :param oa_resp: OpenAlex response
+        :param urls_docs: Requested documents by URL
+        :return: requested URLs by the URL of the work they are merged into
+        """
+        merged_urls: dict[str, list[str]] = {}
+        if oa_resp.meta is None or not oa_resp.meta.merged_ids:
+            return merged_urls
+        for merged_id in oa_resp.meta.merged_ids:
+            if merged_id.id in urls_docs:
+                merged_urls.setdefault(merged_id.merge_into_id, []).append(merged_id.id)
+        return merged_urls
+
+    def _collect_document(
+        self, document: WeLearnDocument, raw_result: dict[str, Any]
+    ) -> WrapperRetrieveDocument:
+        """
+        Validate the work and update the document with it
+        :param document: Requested document
+        :param raw_result: Raw work from OpenAlex
+        :return: WrapperRetrieveDocument, with error_info if it failed
+        """
+        try:
+            # Validated per document: each one gets its own copy of the work
+            result = OpenAlexResult.model_validate(raw_result)
+            doc = self._update_welearn_document(
+                WrapperRawData(document=document, raw_data=result)
+            )
+            return WrapperRetrieveDocument(document=doc)
+        except Exception as e:
+            logger.exception(
+                f"Error while trying to get contents this url : {document.url}"
+            )
+            return WrapperRetrieveDocument(document=document, error_info=str(e))
+
+    def _process_sub_batch_results(
+        self,
+        urls_docs: dict[str, WeLearnDocument],
+        oa_resp: OpenAlexModel,
+    ) -> list[WrapperRetrieveDocument]:
+        """
+        Build one WrapperRetrieveDocument per requested document
+        :param urls_docs: Requested documents by URL
+        :param oa_resp: OpenAlex response
+        :return: list of WrapperRetrieveDocument
+        """
+        ret: list[WrapperRetrieveDocument] = []
+        handled_urls: set[str] = set()
+        merged_urls = self._get_merged_urls(oa_resp, urls_docs)
+
+        for raw_result in oa_resp.results or []:
+            ids = raw_result.get("ids")
+            returned_url = ids.get("openalex") if isinstance(ids, dict) else None
+            if not isinstance(returned_url, str):
+                logger.warning(f"Work without a valid OpenAlex id: {ids}, skip it")
+                continue
+
+            # Find which requested URLs this returned work belongs to:
+            # the work's own URL if it was part of the sub batch request,
+            # plus the requested URLs OpenAlex merged into it
+            requested_urls = [returned_url] if returned_url in urls_docs else []
+            requested_urls.extend(merged_urls.get(returned_url, []))
+            if not requested_urls:
+                logger.warning(f"{returned_url} was not requested, skip it")
+                continue
+
+            for requested_url in requested_urls:
+                if requested_url in handled_urls:
+                    logger.warning(f"{requested_url} is returned twice, skip it")
+                    continue
+                handled_urls.add(requested_url)
+                if requested_url != returned_url:
+                    logger.info(f"{requested_url} is merged into {returned_url}")
+
+                ret.append(self._collect_document(urls_docs[requested_url], raw_result))
+
+        not_returned_urls = [url for url in urls_docs if url not in handled_urls]
+        logger.info(f"There is {len(not_returned_urls)} not returned urls")
+        for not_returned_url in not_returned_urls:
+            ret.append(
+                WrapperRetrieveDocument(
+                    document=urls_docs[not_returned_url],
+                    error_info=f"{not_returned_url} is not returned from openalex API",
+                )
+            )
 
         return ret
