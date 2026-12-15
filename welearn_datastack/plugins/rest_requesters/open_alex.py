@@ -481,6 +481,9 @@ class OpenAlexCollector(IPluginRESTCollector):
                 logger.warning(f"Work without a valid OpenAlex id: {ids}, skip it")
                 continue
 
+            # Find which requested URLs this returned work belongs to:
+            # the work's own URL if it was part of the sub batch request,
+            # plus the requested URLs OpenAlex merged into it
             requested_urls = [returned_url] if returned_url in urls_docs else []
             requested_urls.extend(merged_urls.get(returned_url, []))
             if not requested_urls:
