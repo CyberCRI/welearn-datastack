@@ -10,6 +10,7 @@ from welearn_datastack.plugins.scrapers.oe_books import OpenEditionBooksCollecto
 from welearn_datastack.plugins.scrapers.peerj import PeerJCollector
 from welearn_datastack.plugins.scrapers.plos import PlosCollector
 from welearn_datastack.plugins.scrapers.unccelearn import UNCCeLearnCollector
+from welearn_datastack.plugins.scrapers.zenon import ZenonCollector
 
 plugins_scrape_list: List[Type[IPluginScrapeCollector]] = [
     ConversationCollector,
@@ -19,4 +20,5 @@ plugins_scrape_list: List[Type[IPluginScrapeCollector]] = [
     UNCCeLearnCollector,
     IRDLeMagCollector,
     NotreEnvironnementCollector,
+    ZenonCollector,
 ]

@@ -381,6 +381,17 @@ spec:
                   - name: corpus_name
                     value: notre-environnement
 
+            - name: zenon
+              templateRef:
+                name: {{ .name }}
+                template: collect-sitemap
+              arguments:
+                parameters:
+                  - name: sitemap_url
+                    value: https://www.zenon.ngo/sitemap.xml
+                  - name: corpus_name
+                    value: zenon
+
             - name: zenodo-ipbes
               templateRef:
                 name: {{ .name }}
