@@ -80,6 +80,43 @@ class TestComputedMetadata(unittest.TestCase):
         self.assertEqual(result.lang, "en")
         self.assertTrue(result.details["content_and_description_lang"]["are_different"])
 
+    def test_get_lang_detection_sample_removes_urls(self):
+        text = (
+            "See https://doi.org/10.1038/s41558-022-01383-9 and www.zenon.ngo/en here"
+        )
+
+        sample = computed_metadata.get_lang_detection_sample(text)
+
+        self.assertNotIn("doi.org", sample)
+        self.assertNotIn("zenon.ngo", sample)
+        self.assertIn("See", sample)
+        self.assertIn("here", sample)
+
+    def test_get_lang_detection_sample_is_capped(self):
+        text = "word " * 10_000
+
+        sample = computed_metadata.get_lang_detection_sample(text)
+
+        self.assertEqual(len(sample), computed_metadata.LANG_DETECTION_MAX_CHARS)
+
+    def test_get_lang_detection_sample_only_urls_keeps_text(self):
+        text = "https://www.zenon.ngo"
+
+        self.assertEqual(computed_metadata.get_lang_detection_sample(text), text)
+
+    def test_identify_document_language_uses_start_of_content(self):
+        doc = WeLearnDocument(
+            id=5,
+            url="https://example.org/test_start",
+            full_content=self.text_fr * 200 + " " + self.text_en * 2000,
+            description=self.text_fr,
+            details={},
+        )
+
+        result = computed_metadata.identify_document_language(doc)
+
+        self.assertEqual(result.lang, "fr")
+
     def test_lexicon_count(self):
         text = "Hello, World! Isn't it a beautiful day?"
         self.assertEqual(computed_metadata.lexicon_count(text), 7)

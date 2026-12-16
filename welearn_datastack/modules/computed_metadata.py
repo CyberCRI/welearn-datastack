@@ -9,16 +9,11 @@ from lingua import LanguageDetectorBuilder
 from pyphen import Pyphen
 from welearn_database.data.models import WeLearnDocument
 
-from welearn_datastack.constants import (
-    DICT_READING_SPEEDS_LANG,
-    FLESCH_KINCAID_CONSTANTS,
-)
+from welearn_datastack.constants import (DICT_READING_SPEEDS_LANG,
+                                         FLESCH_KINCAID_CONSTANTS)
 from welearn_datastack.regular_expression import (
-    NON_ALPHANUMERIC_CHARACTER_REGEX,
-    NON_CONTRACTION_APOSTROPHE_REGEX,
-    SENTENCE_REGEX,
-    WORDS_REGEX,
-)
+    ANTI_URL_REGEX, NON_ALPHANUMERIC_CHARACTER_REGEX,
+    NON_CONTRACTION_APOSTROPHE_REGEX, SENTENCE_REGEX, WORDS_REGEX)
 
 log_level: int = logging.getLevelName(os.getenv("LOG_LEVEL", "INFO"))
 log_format: str = os.getenv(
@@ -198,17 +193,38 @@ def predict_duration(text: str, lang: str) -> str:
     return str(ret)
 
 
+# The start of a document is enough to identify its language, and it avoids the
+# reference lists usually found at the end
+LANG_DETECTION_MAX_CHARS = 10_000
+
+
 # Methods
+def get_lang_detection_sample(text: str) -> str:
+    """
+    Text to identify the language from: URLs are removed, as they mislead the
+    detector (an English report ending with a reference list was detected as
+    Yoruba), and only the start of the text is kept.
+    :param text: text to identify the language from
+    :return: sample of the text to give to the language detector
+    """
+    sample = re.sub(ANTI_URL_REGEX, " ", text).strip() or text
+    return sample[:LANG_DETECTION_MAX_CHARS]
+
+
 def identify_document_language(document: WeLearnDocument) -> WeLearnDocument:
     if document.lang:
         return document
 
     lang_detector = get_language_detector()
     confidence_values_content = deque(
-        lang_detector.compute_language_confidence_values(document.full_content)
+        lang_detector.compute_language_confidence_values(
+            get_lang_detection_sample(document.full_content)
+        )
     )
     confidence_values_desc = deque(
-        lang_detector.compute_language_confidence_values(document.description)
+        lang_detector.compute_language_confidence_values(
+            get_lang_detection_sample(document.description)
+        )
     )
 
     document_lang = (
