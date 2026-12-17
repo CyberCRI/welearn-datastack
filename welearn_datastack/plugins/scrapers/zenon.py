@@ -353,6 +353,19 @@ class ZenonCollector(IPluginScrapeCollector):
                     )
                 )
                 continue
+            except Exception as e:
+                # Any other error (timeout, parsing...) only fails this document,
+                # not the whole batch
+                logger.exception(
+                    f"Document {document.url} skipped due to an error: {e}"
+                )
+                ret.append(
+                    WrapperRetrieveDocument(
+                        document=document,
+                        error_info=f"From Document Hub Collector, error: {e}",
+                    )
+                )
+                continue
             ret.append(
                 WrapperRetrieveDocument(
                     document=document,

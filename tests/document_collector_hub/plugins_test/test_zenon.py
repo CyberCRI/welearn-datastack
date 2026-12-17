@@ -347,3 +347,29 @@ class TestZenonCollector(unittest.TestCase):
         mock_get_http_code_from_exception.assert_called_once()
         mock_get_full_content.assert_not_called()
         mock_compute_metadata.assert_not_called()
+
+    @patch.object(ZenonCollector, "_compute_metadata")
+    @patch.object(ZenonCollector, "_get_full_content")
+    @patch.object(ZenonCollector, "_get_document")
+    def test_run_unexpected_error_only_fails_its_document(
+        self,
+        mock_get_document,
+        mock_get_full_content,
+        mock_compute_metadata,
+    ):
+        failing = WeLearnDocument(url="https://www.zenon.ngo/insights/timeout")
+        working = WeLearnDocument(url="https://www.zenon.ngo/insights/doc")
+        mock_get_document.side_effect = [
+            requests.ConnectionError("connection reset"),
+            "<html>ok</html>",
+        ]
+        mock_get_full_content.return_value = "full content lorem ipsum ipsum"
+
+        ret = self.collector.run([failing, working])
+
+        self.assertEqual(len(ret), 2)
+        self.assertTrue(ret[0].is_error)
+        self.assertIsNone(ret[0].http_error_code)
+        self.assertIn("connection reset", ret[0].error_info)
+        self.assertFalse(ret[1].is_error)
+        self.assertEqual(working.full_content, "full content lorem ipsum ipsum")
