@@ -64,7 +64,10 @@ LANG_DETECTION_MAX_CHARS = 10_000
 
 @cache
 def get_zenon_language_detector():
-    # Zenon only publishes in French and English
+    """
+    French and English only detector, the languages Zenon publishes in.
+    High accuracy mode on two languages costs less than low accuracy mode on all.
+    """
     return LanguageDetectorBuilder.from_languages(
         Language.ENGLISH, Language.FRENCH
     ).build()
@@ -84,6 +87,9 @@ class ZenonCollector(IPluginScrapeCollector):
 
     @staticmethod
     def _check_url(url: str) -> None:
+        """
+        :raises IgnoredURL: the URL is outside ACCEPTED_PATH_PREFIXES
+        """
         if not urlparse(url).path.startswith(ACCEPTED_PATH_PREFIXES):
             raise IgnoredURL(
                 f"{url} is outside the collected paths {ACCEPTED_PATH_PREFIXES}"
@@ -101,6 +107,10 @@ class ZenonCollector(IPluginScrapeCollector):
 
     @staticmethod
     def _get_full_content(html_text: str) -> str:
+        """
+        Main text of the page, cleaned.
+        :raises NoContent: no text could be extracted
+        """
         content = extract(filecontent=html_text)
         if not content:
             raise NoContent
@@ -108,8 +118,10 @@ class ZenonCollector(IPluginScrapeCollector):
 
     @staticmethod
     def _get_pdf_url(html_text: str) -> str | None:
-        # The publication's PDF is behind the "Télécharger" / "Download" button.
-        # Other PDF links in the page are cited sources.
+        """
+        URL of the publication's PDF, behind the download button.
+        :return: the PDF URL, or None if the page has no download button
+        """
         soup = BeautifulSoup(html_text, "html.parser")
         for link in soup.find_all("a", href=True, class_="w-button"):
             if urlparse(link["href"]).path.lower().endswith(".pdf"):
@@ -117,6 +129,9 @@ class ZenonCollector(IPluginScrapeCollector):
         return None
 
     def _get_pdf_content(self, document: WeLearnDocument, pdf_url: str) -> str | None:
+        """
+        :return: the PDF text, or None if it cannot be retrieved
+        """
         try:
             return get_pdf_content(
                 pdf_url=pdf_url,
@@ -130,6 +145,13 @@ class ZenonCollector(IPluginScrapeCollector):
             return None
 
     def _set_content(self, document: WeLearnDocument, html_document: str):
+        """
+        Set full_content and description:
+        - with a PDF: full_content is the PDF text, description is the page text
+        - otherwise: full_content is the page text, description is the page's meta
+          description or first paragraphs
+        Breakdowns never use their PDF, as it holds the same text as the page.
+        """
         if document.details is None:
             document.details = {}
 
@@ -159,7 +181,11 @@ class ZenonCollector(IPluginScrapeCollector):
 
     @staticmethod
     def _detect_language(text: str) -> tuple[str | None, float]:
-        # URLs (reference lists...) say nothing about the language of the text
+        """
+        Detect the language of the start of the text, without its URLs: reference
+        lists full of URLs mislead the detector.
+        :return: ISO 639-1 code and confidence, or (None, 0.0) if undetectable
+        """
         sample = re.sub(ANTI_URL_REGEX, " ", text).strip() or text
         top = get_zenon_language_detector().compute_language_confidence_values(
             sample[:LANG_DETECTION_MAX_CHARS]
@@ -169,8 +195,11 @@ class ZenonCollector(IPluginScrapeCollector):
         return top.language.iso_code_639_1.name.lower(), top.value
 
     def _set_language(self, document: WeLearnDocument):
-        # Setting the language skips the shared detection of the collector, so
-        # its content_and_description_lang details are filled here
+        """
+        Set lang from the content, and the content_and_description_lang details.
+        Setting lang skips the collector's shared detection, which would fill them.
+        :raises NoContent: the language of the content cannot be detected
+        """
         content_lang, content_confidence = self._detect_language(document.full_content)
         if content_lang is None:
             raise NoContent("Cannot detect the language of the content")
@@ -183,8 +212,10 @@ class ZenonCollector(IPluginScrapeCollector):
         }
 
     def _get_page_description(self, html_document: str, title: str) -> str:
-        # The description is often left empty on zenon.ngo: fall back to the
-        # first paragraph of the page, as a description is mandatory.
+        """
+        Meta description of the page. It is often empty on zenon.ngo, so it falls
+        back to the first paragraphs, as a description is mandatory.
+        """
         soup = BeautifulSoup(html_document, "html.parser")
         description = self._get_meta_content(
             soup, name="description"
@@ -195,8 +226,12 @@ class ZenonCollector(IPluginScrapeCollector):
 
     @staticmethod
     def _get_description_from_paragraphs(html_text: str, title: str = "") -> str:
-        # full_content is cleaned of its line breaks, so paragraphs are taken
-        # from the raw extraction. The heading may be extracted as a paragraph.
+        """
+        First paragraphs of the page, joined until DESCRIPTION_MIN_CHARS is
+        reached. The title is skipped, as it may be extracted as a paragraph.
+        Paragraphs are split from a raw extraction of the page, as the cleaning of
+        full_content removes line breaks.
+        """
         content = extract(filecontent=html_text) or ""
         paragraphs: list[str] = []
         for paragraph in content.split("\n"):
@@ -210,6 +245,7 @@ class ZenonCollector(IPluginScrapeCollector):
 
     @staticmethod
     def _get_json_ld_article(html_text: str, base_url: str) -> dict:
+        """schema.org article of the page (headline, datePublished, author)."""
         data: dict = extruct.extract(html_text, base_url=base_url, syntaxes=["json-ld"])
         for item in data.get("json-ld", []):
             if item.get("@type") in ("BlogPosting", "Article", "NewsArticle"):
@@ -225,6 +261,9 @@ class ZenonCollector(IPluginScrapeCollector):
 
     @staticmethod
     def _parse_date(value: str) -> int | None:
+        """
+        :return: UTC timestamp of a JSON-LD date, or None if not recognized
+        """
         try:
             dt = datetime.strptime(value.strip(), JSON_LD_DATE_FORMAT)
         except (AttributeError, ValueError):
@@ -233,6 +272,7 @@ class ZenonCollector(IPluginScrapeCollector):
         return int(dt.replace(tzinfo=timezone.utc).timestamp())
 
     def _compute_metadata(self, document: WeLearnDocument, html_document: str):
+        """Set title and details: publication date, type and authors."""
         soup = BeautifulSoup(html_document, "html.parser")
         article = self._get_json_ld_article(html_document, document.url)
 
