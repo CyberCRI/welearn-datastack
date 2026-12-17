@@ -19,12 +19,13 @@ from welearn_datastack.data.db_wrapper import WrapperRetrieveDocument
 from welearn_datastack.data.details_dataclass.author import AuthorDetails
 from welearn_datastack.exceptions import NoContent
 from welearn_datastack.modules.pdf_extractor import get_pdf_content
-from welearn_datastack.modules.scraping_utils import (clean_return_to_line,
-                                                      clean_text)
+from welearn_datastack.modules.scraping_utils import clean_return_to_line, clean_text
 from welearn_datastack.plugins.interface import IPluginScrapeCollector
 from welearn_datastack.regular_expression import ANTI_URL_REGEX
 from welearn_datastack.utils_.http_client_utils import (
-    get_http_code_from_exception, get_new_https_session)
+    get_http_code_from_exception,
+    get_new_https_session,
+)
 
 logger = logging.getLogger(__name__)
 

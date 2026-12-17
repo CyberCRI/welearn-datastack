@@ -9,11 +9,17 @@ from lingua import LanguageDetectorBuilder
 from pyphen import Pyphen
 from welearn_database.data.models import WeLearnDocument
 
-from welearn_datastack.constants import (DICT_READING_SPEEDS_LANG,
-                                         FLESCH_KINCAID_CONSTANTS)
+from welearn_datastack.constants import (
+    DICT_READING_SPEEDS_LANG,
+    FLESCH_KINCAID_CONSTANTS,
+)
 from welearn_datastack.regular_expression import (
-    ANTI_URL_REGEX, NON_ALPHANUMERIC_CHARACTER_REGEX,
-    NON_CONTRACTION_APOSTROPHE_REGEX, SENTENCE_REGEX, WORDS_REGEX)
+    ANTI_URL_REGEX,
+    NON_ALPHANUMERIC_CHARACTER_REGEX,
+    NON_CONTRACTION_APOSTROPHE_REGEX,
+    SENTENCE_REGEX,
+    WORDS_REGEX,
+)
 
 log_level: int = logging.getLevelName(os.getenv("LOG_LEVEL", "INFO"))
 log_format: str = os.getenv(
