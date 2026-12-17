@@ -150,6 +150,31 @@ class TestZenonCollector(unittest.TestCase):
         self.assertFalse(wldoc.details["content_from_pdf"])
         self.assertNotIn("pdf_url", wldoc.details)
 
+    def test__detect_language(self):
+        cases = {
+            "en": "Nuclear power has undeniable advantages for the energy transition.",
+            "fr": "L'énergie nucléaire a des atouts indéniables pour la transition.",
+        }
+        for lang, text in cases.items():
+            with self.subTest(lang=lang):
+                self.assertEqual(ZenonCollector._detect_language(text), lang)
+
+    def test__detect_language_only_en_or_fr(self):
+        # Detected as Slovak by the shared all-languages detector
+        text = (
+            "Small Modular Reactors cover a wide power range. Concept Power (MW) "
+            "Designer Country Status NuScale 50 x 12 NuScale Power United States "
+            "Licensing KLT-40S 70 OKBM Afrikantov Russia Operating"
+        )
+        self.assertEqual(ZenonCollector._detect_language(text), "en")
+
+    def test__detect_language_ignores_urls(self):
+        text = (
+            "Les centrales à charbon ferment progressivement en Europe. "
+            + "https://www.example.org/report/coal-phase-out " * 20
+        )
+        self.assertEqual(ZenonCollector._detect_language(text), "fr")
+
     @patch.object(ZenonCollector, "_compute_metadata")
     @patch.object(ZenonCollector, "_get_full_content")
     @patch.object(ZenonCollector, "_get_document")
@@ -170,6 +195,7 @@ class TestZenonCollector(unittest.TestCase):
         self.assertFalse(ret[0].is_error)
         self.assertIs(ret[0].document, wldoc)
         self.assertEqual(wldoc.full_content, "full content lorem ipsum ipsum")
+        self.assertIn(wldoc.lang, ("en", "fr"))
         mock_get_document.assert_called_once_with(wldoc.url)
         mock_get_full_content.assert_called_once_with(html_document)
         mock_compute_metadata.assert_called_once_with(

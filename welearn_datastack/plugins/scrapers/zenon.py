@@ -1,7 +1,9 @@
 import html
 import logging
 import os
+import re
 from datetime import datetime, timezone
+from functools import cache
 from time import sleep
 from typing import List
 from urllib.parse import urlparse
@@ -9,6 +11,7 @@ from urllib.parse import urlparse
 import extruct
 import requests
 from bs4 import BeautifulSoup  # type: ignore
+from lingua import Language, LanguageDetectorBuilder
 from trafilatura import extract
 from welearn_database.data.models import WeLearnDocument
 
@@ -19,6 +22,7 @@ from welearn_datastack.modules.pdf_extractor import get_pdf_content
 from welearn_datastack.modules.scraping_utils import (clean_return_to_line,
                                                       clean_text)
 from welearn_datastack.plugins.interface import IPluginScrapeCollector
+from welearn_datastack.regular_expression import ANTI_URL_REGEX
 from welearn_datastack.utils_.http_client_utils import (
     get_http_code_from_exception, get_new_https_session)
 
@@ -49,6 +53,17 @@ BREAKDOWN_TYPE = "Breakdown"
 
 # Many reports exceed the shared PDF_SIZE_FILE_LIMIT (5 MB)
 ZENON_PDF_SIZE_FILE_LIMIT = 15_000_000
+
+# The start of a document is enough to identify its language
+LANG_DETECTION_MAX_CHARS = 10_000
+
+
+@cache
+def get_zenon_language_detector():
+    # Zenon only publishes in French and English
+    return LanguageDetectorBuilder.from_languages(
+        Language.ENGLISH, Language.FRENCH
+    ).build()
 
 
 class IgnoredURL(Exception):
@@ -138,6 +153,17 @@ class ZenonCollector(IPluginScrapeCollector):
                 html_document, document.title
             )
 
+    @staticmethod
+    def _detect_language(text: str) -> str:
+        # URLs (reference lists...) say nothing about the language of the text
+        sample = re.sub(ANTI_URL_REGEX, " ", text).strip() or text
+        lang = get_zenon_language_detector().detect_language_of(
+            sample[:LANG_DETECTION_MAX_CHARS]
+        )
+        if lang is None:
+            raise NoContent("Cannot detect the language of the content")
+        return lang.iso_code_639_1.name.lower()
+
     def _get_page_description(self, html_document: str, title: str) -> str:
         # The description is often left empty on zenon.ngo: fall back to the
         # first paragraph of the page, as a description is mandatory.
@@ -223,6 +249,8 @@ class ZenonCollector(IPluginScrapeCollector):
                 html_document = self._get_document(document.url)
                 self._compute_metadata(html_document=html_document, document=document)
                 self._set_content(document, html_document)
+                # Setting the language skips the shared detection of the collector
+                document.lang = self._detect_language(document.full_content)
             except IgnoredURL as e:
                 logger.info(f"Document {document.url} skipped: {e}")
                 ret.append(
