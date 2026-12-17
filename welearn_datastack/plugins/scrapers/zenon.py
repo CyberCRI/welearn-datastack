@@ -158,15 +158,29 @@ class ZenonCollector(IPluginScrapeCollector):
             )
 
     @staticmethod
-    def _detect_language(text: str) -> str:
+    def _detect_language(text: str) -> tuple[str | None, float]:
         # URLs (reference lists...) say nothing about the language of the text
         sample = re.sub(ANTI_URL_REGEX, " ", text).strip() or text
-        lang = get_zenon_language_detector().detect_language_of(
+        top = get_zenon_language_detector().compute_language_confidence_values(
             sample[:LANG_DETECTION_MAX_CHARS]
-        )
-        if lang is None:
+        )[0]
+        if top.value == 0:
+            return None, 0.0
+        return top.language.iso_code_639_1.name.lower(), top.value
+
+    def _set_language(self, document: WeLearnDocument):
+        # Setting the language skips the shared detection of the collector, so
+        # its content_and_description_lang details are filled here
+        content_lang, content_confidence = self._detect_language(document.full_content)
+        if content_lang is None:
             raise NoContent("Cannot detect the language of the content")
-        return lang.iso_code_639_1.name.lower()
+        desc_lang, desc_confidence = self._detect_language(document.description or "")
+        document.lang = content_lang
+        document.details["content_and_description_lang"] = {
+            "are_different": content_lang != desc_lang,
+            "description": {"language": desc_lang, "confidence": desc_confidence},
+            "content": {"language": content_lang, "confidence": content_confidence},
+        }
 
     def _get_page_description(self, html_document: str, title: str) -> str:
         # The description is often left empty on zenon.ngo: fall back to the
@@ -257,8 +271,7 @@ class ZenonCollector(IPluginScrapeCollector):
                 html_document = self._get_document(document.url)
                 self._compute_metadata(html_document=html_document, document=document)
                 self._set_content(document, html_document)
-                # Setting the language skips the shared detection of the collector
-                document.lang = self._detect_language(document.full_content)
+                self._set_language(document)
             except IgnoredURL as e:
                 logger.info(f"Document {document.url} skipped: {e}")
                 ret.append(

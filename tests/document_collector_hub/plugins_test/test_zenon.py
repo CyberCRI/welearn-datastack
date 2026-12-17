@@ -189,7 +189,7 @@ class TestZenonCollector(unittest.TestCase):
         }
         for lang, text in cases.items():
             with self.subTest(lang=lang):
-                self.assertEqual(ZenonCollector._detect_language(text), lang)
+                self.assertEqual(ZenonCollector._detect_language(text)[0], lang)
 
     def test__detect_language_only_en_or_fr(self):
         # Detected as Slovak by the shared all-languages detector
@@ -198,14 +198,47 @@ class TestZenonCollector(unittest.TestCase):
             "Designer Country Status NuScale 50 x 12 NuScale Power United States "
             "Licensing KLT-40S 70 OKBM Afrikantov Russia Operating"
         )
-        self.assertEqual(ZenonCollector._detect_language(text), "en")
+        self.assertEqual(ZenonCollector._detect_language(text)[0], "en")
 
     def test__detect_language_ignores_urls(self):
         text = (
             "Les centrales à charbon ferment progressivement en Europe. "
             + "https://www.example.org/report/coal-phase-out " * 20
         )
-        self.assertEqual(ZenonCollector._detect_language(text), "fr")
+        self.assertEqual(ZenonCollector._detect_language(text)[0], "fr")
+
+    def test__detect_language_undetectable(self):
+        self.assertEqual(ZenonCollector._detect_language("123 456"), (None, 0.0))
+
+    def test__set_language(self):
+        wldoc = WeLearnDocument(
+            url=URL,
+            full_content="Nuclear power has undeniable advantages for the energy transition.",
+            description="L'énergie nucléaire a des atouts indéniables pour la transition.",
+            details={},
+        )
+
+        self.collector._set_language(wldoc)
+
+        self.assertEqual(wldoc.lang, "en")
+        lang_details = wldoc.details["content_and_description_lang"]
+        self.assertTrue(lang_details["are_different"])
+        self.assertEqual(lang_details["content"]["language"], "en")
+        self.assertEqual(lang_details["description"]["language"], "fr")
+        # The confidence is the detected language's, not the runner-up's
+        self.assertGreater(lang_details["content"]["confidence"], 0.5)
+        self.assertGreater(lang_details["description"]["confidence"], 0.5)
+
+    def test__set_language_undetectable_content(self):
+        wldoc = WeLearnDocument(
+            url=URL,
+            full_content="123 456 " * 20,
+            description="Une description.",
+            details={},
+        )
+
+        with self.assertRaises(NoContent):
+            self.collector._set_language(wldoc)
 
     @patch.object(ZenonCollector, "_compute_metadata")
     @patch.object(ZenonCollector, "_get_full_content")
@@ -228,6 +261,7 @@ class TestZenonCollector(unittest.TestCase):
         self.assertIs(ret[0].document, wldoc)
         self.assertEqual(wldoc.full_content, "full content lorem ipsum ipsum")
         self.assertIn(wldoc.lang, ("en", "fr"))
+        self.assertIn("content_and_description_lang", wldoc.details)
         mock_get_document.assert_called_once_with(wldoc.url)
         mock_get_full_content.assert_called_once_with(html_document)
         mock_compute_metadata.assert_called_once_with(
