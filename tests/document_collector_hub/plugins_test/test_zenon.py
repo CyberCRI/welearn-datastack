@@ -182,6 +182,18 @@ class TestZenonCollector(unittest.TestCase):
         self.assertFalse(wldoc.details["content_from_pdf"])
         self.assertNotIn("pdf_url", wldoc.details)
 
+    @patch("welearn_datastack.plugins.scrapers.zenon.get_pdf_content")
+    def test__set_content_empty_pdf_falls_back_to_page(self, mock_get_pdf_content):
+        wldoc = WeLearnDocument(url=URL, details={"type": "Reports"})
+        mock_get_pdf_content.return_value = " \n "
+
+        self.collector._set_content(wldoc, REPORT_PAGE)
+
+        self.assertIn("L'acier est essentiel", wldoc.full_content)
+        self.assertEqual(wldoc.description, "Is hydrogen the only lever?")
+        self.assertFalse(wldoc.details["content_from_pdf"])
+        self.assertNotIn("pdf_url", wldoc.details)
+
     def test__detect_language(self):
         cases = {
             "en": "Nuclear power has undeniable advantages for the energy transition.",

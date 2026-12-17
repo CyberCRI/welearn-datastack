@@ -130,10 +130,10 @@ class ZenonCollector(IPluginScrapeCollector):
 
     def _get_pdf_content(self, document: WeLearnDocument, pdf_url: str) -> str | None:
         """
-        :return: the PDF text, or None if it cannot be retrieved
+        :return: the PDF text, or None if it cannot be retrieved or has no text
         """
         try:
-            return get_pdf_content(
+            pdf_content = get_pdf_content(
                 pdf_url=pdf_url,
                 tika_address=self.tika_address,
                 pdf_size_file_limit=ZENON_PDF_SIZE_FILE_LIMIT,
@@ -143,6 +143,12 @@ class ZenonCollector(IPluginScrapeCollector):
                 f"Cannot get the PDF of {document.url} ({pdf_url}), the page content is used instead: {e}"
             )
             return None
+        if not pdf_content.strip():
+            logger.warning(
+                f"The PDF of {document.url} ({pdf_url}) has no text, the page content is used instead"
+            )
+            return None
+        return pdf_content
 
     def _set_content(self, document: WeLearnDocument, html_document: str):
         """
