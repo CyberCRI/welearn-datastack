@@ -81,6 +81,38 @@ class TestZenonCollector(unittest.TestCase):
         self.assertTrue(description.startswith("L'acier est essentiel"))
         self.assertNotIn("sidérurgique", description)
 
+    def test__get_description_from_paragraphs_adds_paragraphs_after_byline(self):
+        html_document = """<html><body><article>
+        <h1>Hydrogène vert &amp; Hydrogène bas carbone</h1>
+        <p><em>Par Elsie Nakhle, analyste de Zenon Research</em></p>
+        <p>L'hydrogène est souvent présenté comme un vecteur énergétique clé.</p>
+        <p>Il existe différents types d'hydrogène, dont l'hydrogène vert et l'hydrogène bas carbone.</p>
+        <p>Leur production repose sur des sources d'énergie différentes.</p>
+        </article></body></html>"""
+
+        description = self.collector._get_description_from_paragraphs(
+            html_document, "Hydrogène vert & Hydrogène bas carbone"
+        )
+
+        self.assertEqual(
+            description,
+            "Par Elsie Nakhle, analyste de Zenon Research "
+            "L'hydrogène est souvent présenté comme un vecteur énergétique clé. "
+            "Il existe différents types d'hydrogène, dont l'hydrogène vert et "
+            "l'hydrogène bas carbone.",
+        )
+
+    def test__get_description_from_paragraphs_short_page(self):
+        html_document = """<html><body><article>
+        <h1>Titre</h1><p>Par Elsie Nakhle, analyste de Zenon Research</p>
+        </article></body></html>"""
+
+        description = self.collector._get_description_from_paragraphs(
+            html_document, "Titre"
+        )
+
+        self.assertEqual(description, "Par Elsie Nakhle, analyste de Zenon Research")
+
     def test__parse_date_unrecognized(self):
         self.assertIsNone(self.collector._parse_date("04/03/2025"))
 

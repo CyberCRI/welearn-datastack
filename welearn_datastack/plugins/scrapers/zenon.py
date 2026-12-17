@@ -54,6 +54,10 @@ BREAKDOWN_TYPE = "Breakdown"
 # Many reports exceed the shared PDF_SIZE_FILE_LIMIT (5 MB)
 ZENON_PDF_SIZE_FILE_LIMIT = 15_000_000
 
+# A first paragraph shorter than this is often a byline or an image credit, so
+# the next paragraphs are added
+DESCRIPTION_MIN_CHARS = 120
+
 # The start of a document is enough to identify its language
 LANG_DETECTION_MAX_CHARS = 10_000
 
@@ -172,19 +176,23 @@ class ZenonCollector(IPluginScrapeCollector):
             soup, name="description"
         ) or self._get_meta_content(soup, property="og:description")
         if not description:
-            description = self._get_first_paragraph(html_document, title)
+            description = self._get_description_from_paragraphs(html_document, title)
         return description
 
     @staticmethod
-    def _get_first_paragraph(html_text: str, title: str = "") -> str:
+    def _get_description_from_paragraphs(html_text: str, title: str = "") -> str:
         # full_content is cleaned of its line breaks, so paragraphs are taken
         # from the raw extraction. The heading may be extracted as a paragraph.
         content = extract(filecontent=html_text) or ""
+        paragraphs: list[str] = []
         for paragraph in content.split("\n"):
             paragraph = clean_text(paragraph)
-            if paragraph and paragraph != title:
-                return paragraph
-        return ""
+            if not paragraph or paragraph == title:
+                continue
+            paragraphs.append(paragraph)
+            if len(" ".join(paragraphs)) >= DESCRIPTION_MIN_CHARS:
+                break
+        return " ".join(paragraphs)
 
     @staticmethod
     def _get_json_ld_article(html_text: str, base_url: str) -> dict:
